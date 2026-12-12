@@ -11,8 +11,11 @@ import java.util.concurrent.locks.ReentrantLock
 
 data class RimeCandidate(
     val text: String,
-    val comment: String
+    val comment: String,
+    val engineIndex: Int = -1,
 )
+
+data class T9CandidateSelection(val fullyConsumed: Boolean, val pinyin: String)
 
 /**
  * 批量查询当前 composition 状态。
@@ -780,20 +783,16 @@ class RimeEngine {
     // T9 Processor 公共 API
     // ═══════════════════════════════════════════════════════════
 
-    /**
-     * 右选候选：根据候选拼音注释、候选文本与文本长度执行右侧选词（消费计算）。
-     * 委托给 T9RightCommitHandler 三层消费算法，判断 full/partial commit。
-     * 调频不在此进行——由 Kotlin 在 full commit 上屏后经 [t9Memorize] 单独调用。
-     * @param pinyin 候选词的拼音注释（如 "li hua"）
-     * @param text 候选词文本（如 "丽华"）；用于 (comment, text) 双条件精确定位，
-     *   避免同注释歧义（如 几股/击鼓 均 "ji gu"）时捕获他词的调频码
-     * @param textLength 候选词字数（如 "丽华" 为 2）
-     */
-    fun t9SelectCandidate(pinyin: String, text: String?, textLength: Int): Boolean {
-        if (!isInitialized) return false
-        return tryLocked(false) {
-            if (!nativeHasSession() && !nativeCreateSession()) return@tryLocked false
-            nativeT9SelectCandidate(pinyin, text, textLength)
+    /** 按引擎全局索引选择九键候选。返回 null 表示候选快照已失效。 */
+    fun t9SelectCandidate(index: Int, input: String, text: String, comment: String): T9CandidateSelection? {
+        if (!isInitialized) return null
+        return tryLocked<T9CandidateSelection?>(null) {
+            if (!nativeHasSession()) return@tryLocked null
+            val selection = nativeT9SelectCandidate(
+                index, input.toByteArray(), text.toByteArray(), comment.toByteArray(), text.length,
+            )
+            if (selection != null) nativeT9FlushRimeInput()
+            selection
         }
     }
 
@@ -910,7 +909,9 @@ class RimeEngine {
     private external fun nativeIsModuleRegistered(moduleName: String): Boolean
     private external fun nativeSetPageSize(schemaId: String, pageSize: Int)
     private external fun nativeDestroy()
-    private external fun nativeT9SelectCandidate(pinyin: String, text: String?, textLength: Int): Boolean
+    private external fun nativeT9SelectCandidate(
+        index: Int, input: ByteArray, text: ByteArray, comment: ByteArray, textLength: Int,
+    ): T9CandidateSelection?
     private external fun nativeT9Memorize(text: String, pinyin: String): Boolean
     private external fun nativeT9Forget(text: String, pinyin: String): Boolean
     private external fun nativeT9SelectPinyinDirect(pinyin: String, digitLength: Int): Boolean

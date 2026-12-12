@@ -323,25 +323,14 @@ class T9InputController(
      * 避免 pending 覆盖导致消费计算错乱——阻塞的是该后台线程，不冻结主线程（方案 B）。
      * 调频不在此进行——由服务层在 full commit 上屏后经 rimeEngine.t9Memorize 单独调用。
      *
-     * @param candidatePinyin 候选词拼音注释（comment），null 表示无注释候选（如 emoji）
-     * @param candidateText 候选词文本，供 C++ (comment, text) 双条件定位（防同注释错码）
-     * @param candidateTextLength 候选词字数
      */
     fun onRightCandidateSelected(
-        candidatePinyin: String? = null,
-        candidateText: String? = null,
-        candidateTextLength: Int = 0,
-    ): Boolean {
+        index: Int, input: String, text: String, comment: String,
+    ): T9CandidateSelection? {
         awaitT9Queue()
-        val isFullCommit = if (candidatePinyin != null) {
-            val result = rimeEngine.t9SelectCandidate(candidatePinyin, candidateText, candidateTextLength)
-            rimeEngine.t9FlushRimeInput()
-            result
-        } else {
-            false
-        }
-        updateFromRime()
-        return isFullCommit
+        val result = rimeEngine.t9SelectCandidate(index, input, text, comment)
+        if (result == null) enqueue { refreshOnBackground() } else updateFromRime()
+        return result
     }
 
     /**
@@ -431,14 +420,16 @@ class T9InputController(
     }
 
     /**
-     * 右侧候选直接提交上屏：不经过消耗算法，清空缓冲区并进入空闲状态。
-     * 用于 emoji/符号等无拼音注释的候选词，RIME 引擎已匹配输入序列到候选词，
-     * T9 控制器无需做音节级消费计算。
+     * 确认候选栏中展示的已选片段。
      */
-    fun onRightCandidateSelectedByDirectCommit(): Boolean {
-        if (inputBuffer.isEmpty()) return true
-        clearAll()
-        return true
+    fun confirmPartial(input: String): T9CandidateSelection? {
+        awaitT9Queue()
+        if (cachedInput != input) {
+            enqueue { refreshOnBackground() }
+            return null
+        }
+        if (inputBuffer.isNotEmpty()) clearAll()
+        return T9CandidateSelection(fullyConsumed = true, pinyin = "")
     }
 
     fun clearRimeAndResend() {

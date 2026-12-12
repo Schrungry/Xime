@@ -54,14 +54,15 @@ public:
     // 内部实现 LeftChoice 双写（设计稿 §5.2）
     void SelectPinyinDirect(const std::string& pinyin, int digit_length);
 
-    // 右侧候选选词，返回 true = 完整消费（full commit）
-    // 委托给 T9RightCommitHandler 三层消费算法
-    // 注：传入拼音注释（comment）、候选文本与字数而非索引，避免翻页后索引
-    //     错位；并按 (comment, text) 双条件定位（同注释歧义防错码，如
-    //     几股/击鼓 均 "ji gu"）。
-    bool SelectCandidate(const std::string& candidate_pinyin,
-                         const std::string& candidate_text,
-                         int candidate_text_length);
+    struct CandidateSelection {
+        bool fully_consumed;
+        std::string pinyin;
+    };
+
+    // 按全局索引选择当前菜单中的候选，快照失效时返回 nullopt。
+    std::optional<CandidateSelection> SelectCandidate(
+        size_t index, const std::string& input, const std::string& text,
+        const std::string& comment, int text_length);
 
     // ── 用户词典调频（Kotlin 上屏路径为唯一真相源）──
     // 调频文本与拼音由 Kotlin 在 full commit（含 partial 拼接）时传入，
@@ -176,20 +177,6 @@ private:
     bool UpdateDictEntry(const std::string& text, const std::string& pinyin, int commits);
     // 使用已解析的 Code 直接写/回滚用户词典（MemorizeEntry 的右选码捕获路径复用）。
     bool WriteDictEntry(const std::string& text, const Code& code, int commits);
-
-    // 方案 A（消费算法优化）：查询 RIME 候选的实际匹配结束位置，
-    // 换算为 T9 应消费的数字位数（RIME input[0:end) 中数字字符数，跳过分隔符）。
-    // 候选按 comment 归一化匹配（容忍带调/无调差异，见 NormalizePinyinComment），
-    // candidate_text 非空时再按文本双条件定位（同注释歧义防错码）。
-    // 返回 -1 表示无法确定（fallback 到现有消费算法）。
-    // captured_code / captured_text（可空）：命中候选为 Phrase 时顺带捕获其真实码。
-    // out_is_t9_user（可空）：命中候选为 T9 用户词时置 true。
-    int QueryRimeConsumedDigits(
-        const std::optional<std::string>& candidate_pinyin,
-        const std::string& candidate_text,
-        Code* captured_code = nullptr,
-        std::string* captured_text = nullptr,
-        bool* out_is_t9_user = nullptr) const;
 
     // ════════════════════════════════════════
     // 状态成员（对应 Kotlin T9InputController 的私有字段）

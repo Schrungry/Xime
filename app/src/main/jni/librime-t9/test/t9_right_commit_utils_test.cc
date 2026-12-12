@@ -10,10 +10,27 @@
 
 #include <gtest/gtest.h>
 
+#include "t9_buffer.h"
 #include "t9_pinyin_map.h"
 
 namespace rime {
 namespace {
+
+TEST(RimePrefixDigitsTest, CountsOnlyTheChosenPrefix) {
+    const T9Buffer buffer("64426", {}, 0, 5, true, 2);
+    EXPECT_EQ(RimePrefixDigits(buffer, "64'426", 0, 2, '\''), 2);
+    EXPECT_EQ(RimePrefixDigits(buffer, "64'426", 0, 3, '\''), 2);
+    EXPECT_EQ(RimePrefixDigits(buffer, "64'426", 0, 6, '\''), 5);
+    EXPECT_EQ(RimePrefixDigits(buffer, "64'426", 3, 6, '\''), -1);
+    EXPECT_EQ(RimePrefixDigits(buffer, "64'427", 0, 2, '\''), -1);
+}
+
+TEST(RimePrefixDigitsTest, MapsSelectedPinyinAndSkipsPreviouslyCommittedDigits) {
+    const T9Buffer buffer("2264426", {{"ni", 2}}, 4, 7);
+    EXPECT_EQ(RimePrefixDigits(buffer, "ni'426", 0, 2, '\''), 2);
+    EXPECT_EQ(RimePrefixDigits(buffer, "ni'426", 0, 6, '\''), 5);
+    EXPECT_EQ(RimePrefixDigits(buffer, "ni'426", 0, 1, '\''), -1);
+}
 
 // ── ParseSyllables ──
 

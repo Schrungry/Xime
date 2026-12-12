@@ -440,9 +440,34 @@ void T9Processor::HandleSelectionReplacementChoice(const SyllableOption& option)
 // SelectCandidate — 右侧候选选词（委托给 T9RightCommitHandler）
 // ════════════════════════════════════════
 
-bool T9Processor::SelectCandidate(const std::string& candidate_pinyin,
-                                   const std::string& candidate_text,
-                                   int candidate_text_length) {
+std::optional<T9Processor::CandidateSelection> T9Processor::SelectCandidate(
+    size_t index, const std::string& input, const std::string& candidate_text,
+    const std::string& comment, int candidate_text_length) {
+    auto* context = engine_->context();
+    if (!context || input != context->input() || !context->HasMenu())
+        return std::nullopt;
+    const auto& menu = context->composition().back().menu;
+    if (index >= menu->candidate_count()) return std::nullopt;
+    auto candidate = menu->GetCandidateAt(index);
+    if (!candidate || candidate->text() != candidate_text || candidate->comment() != comment)
+        return std::nullopt;
+
+    auto genuine = Candidate::GetGenuineCandidate(candidate);
+    if (!genuine) return std::nullopt;
+    const auto phrase = As<Phrase>(genuine);
+    const bool same_text = genuine->text() == candidate_text;
+    std::string candidate_pinyin = same_text ? genuine->comment() : comment;
+    if (candidate_pinyin.empty()) candidate_pinyin = comment;
+    if (candidate_pinyin.empty() && same_text && dict_ && phrase && phrase->language() &&
+        phrase->language()->name() == dict_->name()) {
+        std::vector<std::string> syllables;
+        if (dict_->Decode(phrase->code(), &syllables)) {
+            for (const auto& syllable : syllables) {
+                if (!candidate_pinyin.empty()) candidate_pinyin += ' ';
+                candidate_pinyin += syllable;
+            }
+        }
+    }
     // ── 诊断日志：入口状态 ──
     T9_SCOPED_TIMER_TAG("T9Processor", "SelectCandidate");
     T9_PERF_SCOPED_TIMER("[T9] SelectCandidate");
@@ -470,19 +495,12 @@ bool T9Processor::SelectCandidate(const std::string& candidate_pinyin,
 
     if (input_buffer_.is_empty()) {
         T9LOG(">> SelectCandidate: buffer empty → return true");
-        return true;
+        return CandidateSelection{true, candidate_pinyin};
     }
 
-    // 全简拼无候选注释 → enterLike 提交
-    if (candidate_pinyin.empty() &&
-        !state_machine_.selection_history().empty() &&
-        std::all_of(state_machine_.selection_history().begin(),
-                     state_machine_.selection_history().end(),
-                     [](const SyllableOption& o) { return o.digit_length == 1; })) {
-        T9LOG(">> SelectCandidate: all-abbrev no comment → EnterIdle");
-        EnterIdle();
-        return true;
-    }
+    const int rime_consumed = RimePrefixDigits(input_buffer_, input, candidate->start(),
+                                               candidate->end(), manual_delimiter_);
+    if (rime_consumed < 0 && candidate_pinyin.empty()) return std::nullopt;
 
     T9RightCommitHandler::Context ctx;
     BuildHandlerContext(ctx);
@@ -491,17 +509,14 @@ bool T9Processor::SelectCandidate(const std::string& candidate_pinyin,
     // 的匹配范围），无法确定时用 -1 fallback 到现有 AlignWithBuffer 算法。
     // 顺带捕获候选真实数据（Phrase 文本 + 音节码，含声调真相）供调频使用。
     Code captured_code;
-    std::string captured_text;
-    // 识别候选是否为 T9 用户词：其 input_digits 与当前 unassigned 完全一致，
-    // 右选应全量消费（避免音节对齐不匹配导致 partial commit）。
-    bool is_t9_user = false;
-    int rime_consumed =
-        QueryRimeConsumedDigits(candidate_pinyin, candidate_text, &captured_code, &captured_text,
-                                &is_t9_user);
-    // 左选场景时 RIME input 含左选拼音前缀，需加 consumed_count 得到总消费位数。
-    if (rime_consumed >= 0 && !input_buffer_.selections.empty()) {
-        rime_consumed += input_buffer_.consumed_count;
+    const auto& captured_text = genuine->text();
+    if (phrase) {
+        captured_code = phrase->code();
+    } else {
+        auto cached = FindPhraseCode(captured_text, NormalizePinyinComment(candidate_pinyin));
+        captured_code.assign(cached.begin(), cached.end());
     }
+    const bool is_t9_user = genuine->type() == "t9_user";
     T9LOG(">> SelectCandidate: rimeConsumedDigits=%d (consumed=%d, isT9User=%d, hasSels=%d)",
           rime_consumed, input_buffer_.consumed_count, is_t9_user ? 1 : 0,
           !input_buffer_.selections.empty() ? 1 : 0);
@@ -566,7 +581,7 @@ bool T9Processor::SelectCandidate(const std::string& candidate_pinyin,
           input_buffer_.ToBufferString().c_str(),
           static_cast<int>(state_machine_.state()));
 
-    return full_commit;
+    return CandidateSelection{full_commit, candidate_pinyin};
 }
 
 // ════════════════════════════════════════
@@ -788,78 +803,6 @@ bool T9Processor::ForgetEntry(const std::string& text,
         }
     }
     return UpdateDictEntry(text, pinyin, -1);
-}
-
-int T9Processor::QueryRimeConsumedDigits(
-    const std::optional<std::string>& candidate_pinyin,
-    const std::string& candidate_text,
-    Code* captured_code,
-    std::string* captured_text,
-    bool* out_is_t9_user) const {
-    // 方案 A：右选消费优先采用 RIME 候选的实际匹配范围。
-    // RIME 已通过 schema 的 speller/algebra（含 derive/abbrev 派生规则）
-    // 精确计算出候选在输入中的匹配结束位置（Candidate::end()），
-    // 其坐标基于 RIME 引擎当前 input 字符串（可能含分隔符）。
-    // 换算规则：消费数字位数 = input[0:end) 中数字字符的个数。
-    if (!candidate_pinyin.has_value() || candidate_pinyin->empty()) return -1;
-    auto* ctx = engine_->context();
-    if (!ctx) return -1;
-    const std::string& rime_input = ctx->input();
-    const auto& comp = ctx->composition();
-    const bool match_text = !candidate_text.empty();
-    for (const auto& seg : comp) {
-        if (!seg.menu) continue;
-        // 只遍历已生成的候选（candidate_count()），不调用 Prepare(n) 强制扩展——
-        // Prepare 会逐候选触发 Translation::Next() 翻译，右选时若强制 64 个候选
-        // 将引入毫秒级延迟。被右选候选必在当前显示页（getComposition 已生成），
-        // GetCandidateAt(i) 在 i < candidate_count() 时不会触发 Prepare。
-        size_t n = seg.menu->candidate_count();
-        for (size_t i = 0; i < n; ++i) {
-            auto cand = seg.menu->GetCandidateAt(i);
-            auto genuine = Candidate::GetGenuineCandidate(cand);
-            if (!genuine) continue;
-            // 归一化比较（声调保真）：带声调词库的 genuine comment 可能保留声调
-            // （"jì huà"），而 UI comment 经方案 lua 处理为无声调（"ji hua"）。
-            // 精确比较会漏匹配 → 调频码捕获失败 → fallback 命中轻声音节。
-            // 归一化后两者同为 "jihua"；多音字（yínháng/yínxíng）仍可区分。
-            if (NormalizePinyinComment(genuine->comment()) !=
-                NormalizePinyinComment(*candidate_pinyin))
-                continue;
-            // 注释歧义根治：Kotlin 同时传入候选文本，双条件精确定位用户点选
-            // 的候选（如 几股/击鼓 同注释 "ji gu"），避免捕获同注释他词的码。
-            // text 为空（兼容/异常兜底）时退化为仅按注释匹配的旧行为。
-            if (match_text && genuine->text() != candidate_text) continue;
-            // T9 用户词识别：候选 type=="t9_user"（历史遗留类型，
-            // t9_user_translator 已移除后正常候选不会再命中；防御性保留）。
-            if (out_is_t9_user) *out_is_t9_user = (genuine->type() == "t9_user");
-            // 顺带捕获 Phrase 的真实码（含声调真相），供调频保留声调。
-            if (captured_code || captured_text) {
-                if (auto phrase = As<Phrase>(genuine)) {
-                    if (captured_code) *captured_code = phrase->code();
-                    if (captured_text) *captured_text = phrase->text();
-                } else {
-                    // 候选被 lua filter 链重建（非 Phrase）：从 t9_filter 预存的
-                    // Phrase 码缓存兜底（filters 最前阶段候选尚为带调 Phrase）。
-                    auto cached = FindPhraseCode(
-                        genuine->text(), NormalizePinyinComment(*candidate_pinyin));
-                    if (!cached.empty()) {
-                        if (captured_code) *captured_code = Code(cached.begin(), cached.end());
-                        if (captured_text) *captured_text = genuine->text();
-                    }
-                }
-            }
-            size_t end = genuine->end();
-            int digits = 0;
-            size_t limit = std::min(end, rime_input.size());
-            for (size_t k = 0; k < limit; ++k) {
-                if (rime_input[k] >= '0' && rime_input[k] <= '9') ++digits;
-            }
-            T9LOG(">> QueryRimeConsumedDigits: pinyin='%s' end=%zu inputLen=%zu -> digits=%d",
-                  candidate_pinyin->c_str(), end, rime_input.size(), digits);
-            return digits;
-        }
-    }
-    return -1;
 }
 
 void T9Processor::BuildHandlerContext(T9RightCommitHandler::Context& out) {

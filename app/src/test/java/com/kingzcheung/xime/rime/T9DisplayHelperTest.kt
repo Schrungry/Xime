@@ -89,6 +89,23 @@ class T9DisplayHelperTest {
             comments = emptyList(),
         )
         assertEquals("可恨", state.displayText)
+        assertEquals(listOf("可恨"), state.displayCandidates)
+        assertTrue(state.displayComments.isEmpty())
+        assertTrue(state.isComposing)
+    }
+
+    @Test
+    fun `半提交后预编辑为空时仍显示引擎候选及对应注释`() {
+        val state = buildT9DisplayState(
+            partialTexts = listOf("你"),
+            preeditText = "",
+            inputText = "426",
+            candidates = listOf("皓", "好"),
+            comments = listOf("hào", "hǎo"),
+        )
+        assertEquals("你", state.displayText)
+        assertEquals(listOf("皓", "好"), state.displayCandidates)
+        assertEquals(listOf("hào", "hǎo"), state.displayComments)
         assertTrue(state.isComposing)
     }
 

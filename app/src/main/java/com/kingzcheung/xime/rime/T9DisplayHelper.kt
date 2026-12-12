@@ -18,9 +18,8 @@ data class T9DisplayState(
  * 1. 无 partial commit：使用 preedit（t9_filter 转换后的拼音字母编码）；
  *    preedit 缺失**或含未转换数字**（合成切不出词时引擎回退原始输入）时
  *    显示空编码——T9 编码区无论何时都不能显示数字，字母保留由调用方传入
- * 2. RightCommit 展示态（有 partial + preedit 为空）：
- *    displayText=partialTexts 拼接，候选列表=最近一次已提交文本
- * 3. 常规：mergePartialCommitText 合并
+ * 2. 有 partial 但无 preedit 和候选：用最近一次已选文本兜底。
+ * 3. 其余情况合并 partial 与 preedit，保留引擎候选及注释。
  */
 fun buildT9DisplayState(
     partialTexts: List<String>,
@@ -38,13 +37,12 @@ fun buildT9DisplayState(
             isComposing = inputText.isNotEmpty(),
         )
     }
-    // RightCommit 展示态：preedit 为空（composition 已清除），input 可能为残留值
-    if (preeditText.isEmpty()) {
+    if (preeditText.isEmpty() && candidates.isEmpty()) {
         val last = partialTexts.last()
         return T9DisplayState(
             displayText = partialTexts.joinToString(""),
             displayCandidates = listOf(last),
-            displayComments = comments.firstOrNull()?.let { listOf(it) } ?: emptyList(),
+            displayComments = emptyList(),
             isComposing = true,
         )
     }

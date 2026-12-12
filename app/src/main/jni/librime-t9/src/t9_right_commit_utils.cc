@@ -3,9 +3,36 @@
 #include <algorithm>
 #include <cctype>
 
+#include "t9_buffer.h"
 #include "t9_log.h"
 
 namespace rime {
+
+int RimePrefixDigits(const T9Buffer& buffer, const std::string& input,
+                     size_t start, size_t end, char delimiter) {
+    if (start != 0 || end == 0 || end > input.size() ||
+        input != buffer.ToRimeInputString(delimiter)) {
+        return -1;
+    }
+
+    int digits = 0;
+    size_t pos = 0;
+    for (const auto& selection : buffer.selections) {
+        pos += selection.pinyin.size();
+        if (end < pos) return -1;
+        digits += selection.digit_length;
+        if (end == pos) return digits;
+        if (pos < input.size() && input[pos] == '\'') ++pos;
+        if (end == pos) return digits;
+    }
+
+    for (; pos < end; ++pos) {
+        if (input[pos] >= '0' && input[pos] <= '9') ++digits;
+    }
+    const int active_digits = buffer.selections_digit_length() +
+        static_cast<int>(buffer.unassigned().size());
+    return digits > 0 && digits <= active_digits ? digits : -1;
+}
 
 std::vector<std::string> ParseSyllables(const std::string& comment) {
     std::vector<std::string> syllables;

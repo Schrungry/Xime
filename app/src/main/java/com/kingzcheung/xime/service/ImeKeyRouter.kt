@@ -1178,14 +1178,18 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
         service.keyJobs.trySend(job)
     }
 
-    suspend fun selectCandidateAsync(index: Int, expandedCandidate: RimeCandidate? = null) {
+    suspend fun selectCandidateAsync(
+        index: Int,
+        expandedCandidate: RimeCandidate? = null,
+        candidateState: CandidateState = service.candidateState.value,
+    ) {
         // 展开页点选（expandedCandidate 非空）：取词/注释以展开页显示的同一份
         // 全量列表为准（所见即所得）。index 是全量索引，不得用于索引引擎当前页的
         // candidates/candidateComments——部分选拼音（SELECTION 态）或候选超页时
         // 两列表错位，全局索引套在当前页上会取错词（如点长词只上屏另一短词）。
         // 插件候选 actions 按页内索引记录，展开页索引同样不适用，直接跳过检测。
         val pendingAction = if (expandedCandidate == null) {
-            service.candidateState.value.candidateActions.getOrNull(index)
+            candidateState.candidateActions.getOrNull(index)
         } else {
             null
         }
@@ -1201,32 +1205,24 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             }
         }
 
-        val selectedCandidate = expandedCandidate?.text
-            ?: if (index < service.candidateState.value.candidates.size) {
-                service.candidateState.value.candidates[index]
-            } else null
-
+        val selectedCandidate = expandedCandidate?.text ?: candidateState.candidates.getOrNull(index)
         val isT9 = isT9Schema(service.uiState.value.currentSchemaId)
-        val candidatePinyin = if (isT9) {
-            expandedCandidate?.comment?.takeIf { it.isNotEmpty() }
-                ?: if (index < service.candidateState.value.candidateComments.size) {
-                    service.candidateState.value.candidateComments[index]
-                } else {
-                    null
-                }
+        val confirmsT9Partial = pendingAction?.isT9Partial == true
+        val t9Selection = if (isT9) {
+            val text = selectedCandidate ?: return
+            val engineIndex = when {
+                expandedCandidate != null -> index
+                confirmsT9Partial -> null
+                else -> pendingAction?.engineIndex?.takeIf { it >= 0 } ?: return
+            }
+            val comment = expandedCandidate?.comment ?: candidateState.candidateComments.getOrElse(index) { "" }
+            service.keyboardCallbacks?.onT9RightCandidateWillBeSelected?.invoke(
+                engineIndex, candidateState.t9CandidateInput, text, comment,
+            ) ?: return
         } else {
             null
         }
-
-        // 在 RIME 真正 select/commit 之前，先同步通知 T9 控制器消费数字。
-        // 控制器返回 true 表示输入序列已被该候选词完整消费，服务层应视为 full commit。
-        // 传入候选文本用于 C++ (comment, text) 双条件精确定位（注释歧义防错码）。
-        val candidateTextLength = selectedCandidate?.length ?: 0
-        val fullyConsumed = if (isT9) {
-            service.keyboardCallbacks?.onT9RightCandidateWillBeSelected?.invoke(candidatePinyin, selectedCandidate, candidateTextLength) ?: false
-        } else {
-            false
-        }
+        val candidatePinyin = t9Selection?.pinyin?.takeIf { it.isNotEmpty() }
 
         // T9：跳过 service.rimeEngine.selectCandidate，消费已由 T9 处理器（t9_processor）
         // 独立完成。selectCandidate 会遗留 [confirmed, phony] 残留 composition 状态，
@@ -1259,11 +1255,8 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
 
         // T9：跳过 service.rimeEngine.commit()，用用户点选的 selectedCandidate 作为权威上屏文本。
         val committedText = if (isT9) "" else service.rimeEngine.commit()
-        // T9 模式下 fullyConsumed 是判断 full/partial commit 的唯一权威：
-        // 当控制器明确 partial commit 时，即使 RIME commit() 返回非空文本
-        // （RIME 内部做了 partial commit），也不应走 full commit 路径。
         val isFullCommit = if (isT9) {
-            fullyConsumed && selectedCandidate != null
+            t9Selection?.fullyConsumed == true
         } else {
             committedText.isNotEmpty()
         }
@@ -1286,11 +1279,10 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             // T9 full commit：partial commit 累积文本（未单独上屏，只存在于
             // service.t9PartialSegments 的 composing 区）与本次上屏文本是独立词，必须拼接，
             // 不能去重（mergePartialCommitText 仅用于显示，会吞掉重复的词）。
-            // 但若点击的是 partial 词本身（RIME 无菜单、候选栏显示的就是 partial 词，
-            // 无拼音注释 candidatePinyin==null），则只提交累积的 partial 文本，避免重复。
+            // 确认候选栏里的已选片段时，只提交累积文本。
             val partialTexts = service.t9PartialSegments.map { it.text }
             val fullCommitText = if (isT9 && partialTexts.isNotEmpty()) {
-                if (candidatePinyin == null) {
+                if (confirmsT9Partial) {
                     partialTexts.joinToString("")
                 } else {
                     partialTexts.joinToString("") + textToMerge
@@ -1298,16 +1290,13 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             } else {
                 textToMerge
             }
-            // 调频拼音与上屏文本同源：partial 累积拼音 + 当前候选拼音（如 "ji hu a"）。
-            val fullCommitPinyin = buildString {
-                service.t9PartialSegments.forEachIndexed { i, seg ->
-                    if (i > 0) append(' ')
-                    append(seg.pinyin)
-                }
-                if (candidatePinyin != null) {
-                    if (isNotEmpty()) append(' ')
-                    append(candidatePinyin)
-                }
+            val partialPinyins = service.t9PartialSegments.map { it.pinyin }
+            val fullCommitPinyin = if (partialPinyins.none { it.isBlank() } &&
+                (candidatePinyin != null || confirmsT9Partial)
+            ) {
+                (partialPinyins + listOfNotNull(candidatePinyin)).joinToString(" ")
+            } else {
+                ""
             }
             withContext(Dispatchers.Main) {
                 service.commitText(fullCommitText)
@@ -1323,7 +1312,9 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                     isComposing = false,
                     hasNextPage = false,
                     hasPrevPage = false,
-                    isShowingRecentClipboard = false
+                    isShowingRecentClipboard = false,
+                    candidateActions = emptyList(),
+                    t9CandidateInput = "",
                 )
                 service.uiState.value = service.uiState.value.copy(
                     t9ResetSignal = service.uiState.value.t9ResetSignal + 1,
@@ -1532,8 +1523,11 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
                 candidateComments = emptyList()
             )
         } else {
+            val t9CandidateState = service.candidateState.value.takeIf {
+                isT9Schema(service.uiState.value.currentSchemaId)
+            }
             postRimeJob {
-                selectCandidateAsync(index)
+                selectCandidateAsync(index, candidateState = t9CandidateState ?: service.candidateState.value)
             }
         }
     }
@@ -1644,7 +1638,7 @@ internal class ImeKeyRouter(private val service: XimeInputMethodService) {
             // 降级走候选栏同款路径；取词/注释必须用展开页同一份全量候选——
             // 全局索引与引擎当前页列表错位时会取错词/丢字
             if (isT9Schema(service.uiState.value.currentSchemaId)) {
-                selectCandidateAsync(globalIndex, expandedCandidate)
+                if (expandedCandidate != null) selectCandidateAsync(globalIndex, expandedCandidate, state)
                 return@postRimeJob
             }
             val ok = service.rimeEngine.selectCandidateByGlobalIndex(globalIndex)

@@ -3,6 +3,7 @@ package com.kingzcheung.xime.ui.keyboard
 import com.kingzcheung.xime.keyboard.GestureAction
 import com.kingzcheung.xime.rime.RimeComposition
 import com.kingzcheung.xime.rime.RimeProcessResult
+import com.kingzcheung.xime.rime.T9CandidateSelection
 import com.kingzcheung.xime.viewmodel.SchemaSwitchUiState
 
 data class KeyboardCallbacks(
@@ -88,14 +89,8 @@ data class KeyboardCallbacks(
      * @param count 需回删的文本长度（由 C++ T9UndoManager 计算并消费）
      */
     val onT9RightCommitUndone: ((Int) -> Unit)? = null,
-    /**
-     * 右侧候选词即将被 RIME select 前同步通知 T9 控制器。
-     * 返回 true 表示控制器判断输入序列已被该候选词完整消费。
-     * @param pinyin RIME 候选词注释
-     * @param text 候选词文本（可空），用于 C++ (comment, text) 双条件精确定位
-     * @param textLength 候选词文字长度（汉字数），0 表示未知
-     */
-    var onT9RightCandidateWillBeSelected: ((String?, String?, Int) -> Boolean)? = null,
+    /** 九键候选点选。索引为空时确认候选栏中的已选片段。 */
+    var onT9RightCandidateWillBeSelected: ((Int?, String, String, String) -> T9CandidateSelection?)? = null,
     /**
      * T9 键盘切换离开（至数字/英文键盘）时调用。
      * 服务层负责提交首位候选词并清理 T9 状态。
@@ -106,14 +101,6 @@ data class KeyboardCallbacks(
      * 用于右侧候选 partial commit 后，RIME composition 被清除需要重新构建。
      */
     var onT9ForceSendToRime: (() -> Unit)? = null,
-    /**
-     * T9 候选词过滤器。服务层在获取 RIME 候选词后调用，由键盘层根据
-     * [com.kingzcheung.xime.rime.T9InputController.selectionHistory] 过滤不匹配的候选词。
-     * @param candidates 候选词文本列表
-     * @param comments 候选词拼音注释列表
-     * @return 过滤后的 (候选词列表, 注释列表)
-     */
-    var onFilterT9Candidates: ((List<String>, List<String>) -> Pair<List<String>, List<String>>)? = null,
     /**
      * T9 键盘状态变更后通知服务层刷新 UI（候选区、preedit 等）。
      * 携带 flush 后一次取回的 composition，服务层直接应用，避免内部重复 getComposition。

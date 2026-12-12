@@ -35,23 +35,17 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
 
         val pendingEnglish = service.candidateState.value.pendingEnglishText
 
-        val (filteredTexts, filteredComments) = if (isAsciiMode) {
-            val filtered = candidatesWithComments.filterNot { candidate ->
+        val filteredCandidates = if (isAsciiMode) {
+            candidatesWithComments.filterNot { candidate ->
                 candidate.text.any { it.code in 0x4E00..0x9FFF }
             }
-            filtered.map { it.text } to filtered.map { it.comment }
         } else {
-            candidatesWithComments.map { it.text } to candidatesWithComments.map { it.comment }
+            candidatesWithComments
         }
+        val filteredTexts = filteredCandidates.map { it.text }
+        val filteredComments = filteredCandidates.map { it.comment }
 
         val isT9Schema = isT9Schema(service.uiState.value.currentSchemaId)
-        // T9 候选词过滤：根据左侧选择历史过滤不匹配的候选词
-        val (t9FilteredTexts, t9FilteredComments) = if (isT9Schema) {
-            service.keyboardCallbacks?.onFilterT9Candidates?.invoke(filteredTexts, filteredComments)
-                ?: (filteredTexts to filteredComments)
-        } else {
-            filteredTexts to filteredComments
-        }
         val displayText: String
         val displayCandidates: List<String>
         val displayComments: List<String>
@@ -72,13 +66,12 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
             )
             // preedit 转换由 C++ t9_filter 完成，Kotlin 侧直接使用引擎输出的 preedit
             val display = buildT9DisplayState(
-                service.t9PartialSegments.map { it.text }, rawPreedit, inputText, t9FilteredTexts, t9FilteredComments
+                service.t9PartialSegments.map { it.text }, rawPreedit, inputText, filteredTexts, filteredComments
             )
             displayText = display.displayText
             // T9 插件候选按引擎锚点插入（transformForT9 已把插件输出顺序折叠为
             // anchorEngineIndex；编码命中→锚 0→第二候选位，内容命中→跟随对应候选；
-            // 无锚点追加末尾）。引擎段 actions 用平行 index 引用（T9 点击走引擎分支，
-            // 不实际消费 engineIndex，仅用于插件候选分流）
+            // 无锚点追加末尾）。真实候选保留引擎全局索引。
             val baseCands = display.displayCandidates
             val baseComments = display.displayComments
             val byAnchor = t9PluginInjections.groupBy { it.anchorEngineIndex }
@@ -93,7 +86,9 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
                 }
                 mergedCands.add(cand)
                 mergedComments.add(baseComments.getOrElse(idx) { "" })
-                mergedActions.add(CandidateAction.engine(idx))
+                mergedActions.add(filteredCandidates.getOrNull(idx)?.let {
+                    CandidateAction.engine(it.engineIndex)
+                } ?: CandidateAction.t9Partial())
             }
             byAnchor[null]?.forEach { inj ->
                 mergedCands.add(inj.snapshot.text)
@@ -133,6 +128,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
             hasPrevPage = hasPrevPage,
             // 候选词变换映射（全键盘 pluginActions / T9 平行 actions；防御空）
             candidateActions = if (isT9Schema) t9CandidateActions else pluginActions,
+            t9CandidateInput = if (isT9Schema) inputText else "",
             preeditCaretPos = displayCaretOffset(displayText, inputText)
         )
         if (isAsciiMode != service.uiState.value.isAsciiMode) {
@@ -262,25 +258,19 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
 
         val pendingEnglish = service.candidateState.value.pendingEnglishText
 
-        val (filteredTexts, filteredComments) = if (isAsciiMode) {
-            val filtered = candidatesWithComments.filterNot { candidate ->
+        val filteredCandidates = if (isAsciiMode) {
+            candidatesWithComments.filterNot { candidate ->
                 candidate.text.any { it.code in 0x4E00..0x9FFF }
             }
-            filtered.map { it.text } to filtered.map { it.comment }
         } else {
-            candidatesWithComments.map { it.text } to candidatesWithComments.map { it.comment }
+            candidatesWithComments.toList()
         }
+        val filteredTexts = filteredCandidates.map { it.text }
+        val filteredComments = filteredCandidates.map { it.comment }
 
         // 非 T9 方案（如双拼）使用原始输入文本显示，
         // 避免显示 rime speller 展开后的编码（如双拼 i → ch）
         val isT9Schema = isT9Schema(service.uiState.value.currentSchemaId)
-        // T9 候选词过滤：根据左侧选择历史（全拼/简拼）过滤不匹配的候选词
-        val (t9FilteredTexts, t9FilteredComments) = if (isT9Schema) {
-            service.keyboardCallbacks?.onFilterT9Candidates?.invoke(filteredTexts, filteredComments)
-                ?: (filteredTexts to filteredComments)
-        } else {
-            filteredTexts to filteredComments
-        }
         val displayText: String
         val displayCandidates: List<String>
         val displayComments: List<String>
@@ -294,7 +284,7 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
                 else -> service.candidateState.value.preeditText
             }
             val display = buildT9DisplayState(
-                service.t9PartialSegments.map { it.text }, rawPreedit, result.inputText, t9FilteredTexts, t9FilteredComments
+                service.t9PartialSegments.map { it.text }, rawPreedit, result.inputText, filteredTexts, filteredComments
             )
             displayText = display.displayText
             displayCandidates = display.displayCandidates
@@ -324,8 +314,11 @@ internal class ImeSessionController(private val service: XimeInputMethodService)
             isShowingRecentClipboard = false,
             hasNextPage = result.hasNextPage,
             hasPrevPage = result.hasPrevPage,
-            // 候选词变换映射（T9 不接入变换，防御清空；ascii 时调用方不产生 actions）
-            candidateActions = if (isT9Schema) emptyList() else pluginActions,
+            candidateActions = if (isT9Schema) displayCandidates.indices.map { index ->
+                filteredCandidates.getOrNull(index)?.let { CandidateAction.engine(it.engineIndex) }
+                    ?: CandidateAction.t9Partial()
+            } else pluginActions,
+            t9CandidateInput = if (isT9Schema) result.inputText else "",
             preeditCaretPos = displayCaretOffset(displayText, result.inputText)
         )
         service.uiState.value = service.uiState.value.copy(isAsciiMode = isAsciiMode)

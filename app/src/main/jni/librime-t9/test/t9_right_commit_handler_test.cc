@@ -43,6 +43,27 @@ T9RightCommitHandler::Context MakeContext(const ScenarioSetup& s) {
 
 // ── digitSegment 模式（无选择，有未分配数字） ──
 
+TEST(T9RightCommitHandlerTest, SelectsTwoCharactersInSequenceWithoutComments) {
+    auto ctx = MakeContext({"64426", {}, 0, T9StateMachine::State::kInput});
+    T9RightCommitHandler handler;
+    EXPECT_FALSE(handler.HandleRightCommit(ctx, std::nullopt, 1, 2));
+    EXPECT_EQ(ctx.input_buffer.unassigned(), "426");
+    EXPECT_TRUE(handler.HandleRightCommit(ctx, std::nullopt, 1, 3));
+    EXPECT_TRUE(ctx.input_buffer.is_empty());
+}
+
+TEST(T9RightCommitHandlerTest, ExactPrefixPreservesUncoveredLeftSelection) {
+    auto ctx = MakeContext({"64426", {{"ni", 2}, {"hao", 3}}, 5,
+                            T9StateMachine::State::kSelection, SyllableOption{"hao", 3},
+                            "426", "ni", {{"ni", 2}, {"hao", 3}}});
+    T9RightCommitHandler handler;
+    EXPECT_FALSE(handler.HandleRightCommit(ctx, std::nullopt, 1, 2));
+    EXPECT_EQ(ctx.input_buffer.ToRimeInputString(), "hao");
+    EXPECT_EQ(ctx.state_machine.selected_option(), SyllableOption("hao", 3));
+    EXPECT_TRUE(handler.HandleRightCommit(ctx, std::nullopt, 1, 3));
+    EXPECT_TRUE(ctx.input_buffer.is_empty());
+}
+
 TEST(T9RightCommitHandlerTest, DigitSegmentFullCommitWhenAllDigitsConsumed) {
     // fallback 路径（rime_consumed_digits=-1，RIME 查询失败时）：输入 "54482"，
     // 右选 "ji hua" → AlignWithBuffer 消费全部 5 位 → full commit

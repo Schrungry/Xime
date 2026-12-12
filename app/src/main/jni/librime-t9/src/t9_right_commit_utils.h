@@ -9,6 +9,12 @@
 
 namespace rime {
 
+struct T9Buffer;
+
+// 将 Rime 原始编码的候选范围换算为当前未提交的九键位数。无法对应时返回 -1。
+int RimePrefixDigits(const T9Buffer& buffer, const std::string& input,
+                     size_t start, size_t end, char delimiter);
+
 // 设计文档 6.2 节：三层消费算法 — 纯函数
 //
 // 对应 Kotlin T9RightCommitUtils.kt

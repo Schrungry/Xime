@@ -210,20 +210,15 @@ fun KeyboardView(
     }
 
     SideEffect {
-        callbacks.onT9RightCandidateWillBeSelected = { pinyin, text, textLength ->
-            // 返回 C++ T9RightCommitHandler 的 full_commit 权威标志，
-            // 不依赖 RIME 引擎 input（full_commit 后引擎 input 可能残留，判断会失真）
-            if (pinyin.isNullOrBlank()) {
-                t9Controller.onRightCandidateSelectedByDirectCommit()
+        callbacks.onT9RightCandidateWillBeSelected = { index, input, text, comment ->
+            if (index == null) {
+                t9Controller.confirmPartial(input)
             } else {
-                t9Controller.onRightCandidateSelected(pinyin, text, textLength)
+                t9Controller.onRightCandidateSelected(index, input, text, comment)
             }
         }
         callbacks.onT9ForceSendToRime = {
             t9Controller.forceSendToRime()
-        }
-        callbacks.onFilterT9Candidates = { candidates, comments ->
-            Pair(candidates, comments)  // no-op: t9_processor handles filtering
         }
     }
 

@@ -456,8 +456,42 @@ bool T9RightCommitHandler::HandleRightCommit(
     ctx.input_buffer.AssertInvariants();
 #endif
 
+    if (rime_consumed_digits > 0 && !ctx.input_buffer.selections.empty()) {
+        const T9Buffer previous = ctx.input_buffer;
+        const int submitted = previous.consumed_count - previous.selections_digit_length();
+        const int end = submitted + rime_consumed_digits;
+        if (end >= static_cast<int>(previous.digit_sequence.size())) {
+            ctx.TransitionToIdle();
+            if (ctx.undo_model) ctx.undo_model->Clear();
+            return true;
+        }
+
+        int covered = rime_consumed_digits;
+        std::string consumed_pinyin;
+        for (const auto& selection : previous.selections) {
+            if (covered < selection.digit_length) break;
+            consumed_pinyin += selection.pinyin;
+            covered -= selection.digit_length;
+        }
+        const auto option = ctx.state_machine.selected_option();
+        const auto digits = ctx.state_machine.selection_candidate_digits();
+        const auto confirmed = ctx.state_machine.confirmed_pinyin_before_selection();
+        ctx.input_buffer = RemoveConsumedSelections(ctx, previous, consumed_pinyin);
+        ctx.input_buffer.consumed_count = std::max(previous.consumed_count, end);
+        ctx.separator_consumed_digits = std::nullopt;
+        ctx.last_choice_consumed_digits = std::nullopt;
+        if (ctx.input_buffer.selections.empty()) {
+            ctx.left_column_locked = false;
+            ctx.TransitionToInput();
+        } else {
+            ctx.TransitionToSelection(option, digits, Drop(confirmed, consumed_pinyin.size()));
+        }
+        if (ctx.undo_model) ctx.undo_model->SyncRightCommit(previous, ctx.input_buffer);
+        return false;
+    }
+
     // 全简拼无候选 → enterLike 提交
-    if (!candidate_pinyin.has_value() || candidate_pinyin->empty()) {
+    if (rime_consumed_digits <= 0 && (!candidate_pinyin.has_value() || candidate_pinyin->empty())) {
         const auto& history = ctx.state_machine.selection_history();
         bool all_abbrev = !history.empty();
         for (const auto& sel : history) {

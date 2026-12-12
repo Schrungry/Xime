@@ -89,6 +89,7 @@ struct ProcessResult
     int caretPos = 0;
     int preeditCursorPos = 0;
     std::vector<std::pair<std::string, std::string>> candidates;
+    int candidatePageStart = 0;
     bool isAsciiMode = false;
     bool hasNextPage = false;
     bool hasPrevPage = false;
@@ -107,6 +108,7 @@ struct CompositionResult
     int preeditCursorPos = 0;
     std::string committedText;
     std::vector<std::pair<std::string, std::string>> candidates;
+    int candidatePageStart = 0;
     bool isAsciiMode = false;
     bool hasNextPage = false;
     bool hasPrevPage = false;
@@ -293,6 +295,7 @@ public:
             result.preeditText = context.composition.preedit ? context.composition.preedit : "";
             result.caretPos = static_cast<int>(rime->get_caret_pos(session_id_));
             result.preeditCursorPos = context.composition.cursor_pos;
+            result.candidatePageStart = context.menu.page_no * context.menu.page_size;
             LOGI("readCurrentState: input='%s' preedit='%s' num_candidates=%d", result.inputText.c_str(), result.preeditText.c_str(), context.menu.num_candidates);
             if (context.menu.num_candidates > 0)
             {
@@ -407,6 +410,7 @@ public:
                 result.preedit = context.composition.preedit;
             }
             result.preeditCursorPos = context.composition.cursor_pos;
+            result.candidatePageStart = context.menu.page_no * context.menu.page_size;
             LOGI("getComposition: input='%s' num_candidates=%d", result.input.c_str(), context.menu.num_candidates);
             for (int i = 0; i < context.menu.num_candidates; ++i)
             {
@@ -1496,7 +1500,7 @@ extern "C"
             jclass cls = env->FindClass("com/kingzcheung/xime/rime/RimeCandidate");
             gRimeCandidateClass = (jclass)env->NewGlobalRef(cls);
             gRimeCandidateCtor = env->GetMethodID(gRimeCandidateClass, "<init>",
-                                                  "(Ljava/lang/String;Ljava/lang/String;)V");
+                                                  "(Ljava/lang/String;Ljava/lang/String;I)V");
             env->DeleteLocalRef(cls);
         }
         if (!gRimeProcessResultClass)
@@ -1630,7 +1634,8 @@ extern "C"
         {
             jstring text = env->NewStringUTF(result.candidates[i].first.c_str());
             jstring comment = env->NewStringUTF(result.candidates[i].second.c_str());
-            jobject candidate = env->NewObject(gRimeCandidateClass, gRimeCandidateCtor, text, comment);
+            jobject candidate = env->NewObject(gRimeCandidateClass, gRimeCandidateCtor, text, comment,
+                                               result.candidatePageStart + static_cast<jint>(i));
             env->SetObjectArrayElement(candidateArray, i, candidate);
             env->DeleteLocalRef(text);
             env->DeleteLocalRef(comment);
@@ -1684,7 +1689,8 @@ extern "C"
         {
             jstring text = env->NewStringUTF(result.candidates[i].first.c_str());
             jstring comment = env->NewStringUTF(result.candidates[i].second.c_str());
-            jobject candidate = env->NewObject(gRimeCandidateClass, gRimeCandidateCtor, text, comment);
+            jobject candidate = env->NewObject(gRimeCandidateClass, gRimeCandidateCtor, text, comment,
+                                               result.candidatePageStart + static_cast<jint>(i));
             env->SetObjectArrayElement(candidateArray, i, candidate);
             env->DeleteLocalRef(text);
             env->DeleteLocalRef(comment);
@@ -1757,7 +1763,8 @@ extern "C"
         {
             jstring text = env->NewStringUTF(result.candidates[i].first.c_str());
             jstring comment = env->NewStringUTF(result.candidates[i].second.c_str());
-            jobject candidate = env->NewObject(gRimeCandidateClass, gRimeCandidateCtor, text, comment);
+            jobject candidate = env->NewObject(gRimeCandidateClass, gRimeCandidateCtor, text, comment,
+                                               result.candidatePageStart + static_cast<jint>(i));
             env->SetObjectArrayElement(candidateArray, i, candidate);
             env->DeleteLocalRef(text);
             env->DeleteLocalRef(comment);
@@ -2814,40 +2821,39 @@ extern "C"
     // T9 Processor JNI 接口
     // ═══════════════════════════════════════════════════════════
 
-    // 右选候选：根据候选拼音与文本长度执行右侧选词（消费计算）。
-    // 委托给 T9RightCommitHandler 三层消费算法（设计稿 §6.2）。
-    // 注：传入候选拼音注释（comment）、候选文本与候选词字数，而非索引，避免翻页后索引错位。
-    // 用户词典调频不在此处进行——由 Kotlin 在 full commit 上屏后经 nativeT9Memorize 单独调用。
-    JNIEXPORT jboolean JNICALL
+    JNIEXPORT jobject JNICALL
     Java_com_kingzcheung_xime_rime_RimeEngine_nativeT9SelectCandidate(
-        JNIEnv *env,
-        jobject thiz,
-        jstring pinyin,
-        jstring text,
-        jint text_length)
+        JNIEnv *env, jobject thiz, jint index, jbyteArray input,
+        jbyteArray text, jbyteArray comment, jint text_length)
     {
-        rime::T9Processor *proc = rime::T9ProcessorRequire();
-        if (!proc)
-        {
-            LOGE("nativeT9SelectCandidate: no active T9Processor");
-            return JNI_FALSE;
-        }
-        const char *p = env->GetStringUTFChars(pinyin, nullptr);
-        if (!p)
-            return JNI_FALSE;
-        std::string candidate_text;
-        if (text)
-        {
-            const char *t = env->GetStringUTFChars(text, nullptr);
-            if (t)
-            {
-                candidate_text.assign(t);
-                env->ReleaseStringUTFChars(text, t);
-            }
-        }
-        bool result = proc->SelectCandidate(std::string(p), candidate_text, text_length);
-        env->ReleaseStringUTFChars(pinyin, p);
-        return result ? JNI_TRUE : JNI_FALSE;
+        auto *proc = rime::T9ProcessorRequire();
+        if (!proc || index < 0)
+            return nullptr;
+
+        const auto read_utf8 = [env](jbyteArray bytes) {
+            std::string value(env->GetArrayLength(bytes), '\0');
+            if (!value.empty())
+                env->GetByteArrayRegion(bytes, 0, value.size(), reinterpret_cast<jbyte *>(value.data()));
+            return value;
+        };
+        const std::string expected_input = read_utf8(input);
+        const std::string expected_text = read_utf8(text);
+        const std::string expected_comment = read_utf8(comment);
+        if (env->ExceptionCheck())
+            return nullptr;
+
+        jclass cls = env->FindClass("com/kingzcheung/xime/rime/T9CandidateSelection");
+        if (!cls)
+            return nullptr;
+        jmethodID ctor = env->GetMethodID(cls, "<init>", "(ZLjava/lang/String;)V");
+        if (!ctor)
+            return nullptr;
+        auto result = proc->SelectCandidate(index, expected_input, expected_text, expected_comment,
+                                            text_length);
+        if (!result)
+            return nullptr;
+        jstring pinyin = env->NewStringUTF(result->pinyin.c_str());
+        return env->NewObject(cls, ctor, static_cast<jboolean>(result->fully_consumed), pinyin);
     }
 
     // T9 用户词典写入/回滚公共实现（memorize=true → commits=+1；false → commits=-1）。
