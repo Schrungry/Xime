@@ -68,6 +68,10 @@ fun LayoutDisplaySettingsContent(
     var hardwareKeyboardDetection by remember {
         mutableStateOf(SettingsPreferences.isHardwareKeyboardDetectionEnabled(context))
     }
+
+    var inlineAutofillSuggestionsEnabled by remember {
+        mutableStateOf(SettingsPreferences.isInlineAutofillSuggestionsEnabled(context))
+    }
     var landscapeSplitKeyboard by remember {
         mutableStateOf(SettingsPreferences.isLandscapeSplitKeyboardEnabled(context))
     }
@@ -136,6 +140,27 @@ fun LayoutDisplaySettingsContent(
                                 SettingsPreferences.setHardwareKeyboardDetectionEnabled(
                                     context, enabled
                                 )
+                            }
+                        )
+                    }
+                )
+            }
+
+            item {
+                SettingCard(
+                    title = tr(R.string.inline_autofill_suggestions_title),
+                    subtitle = tr(R.string.inline_autofill_suggestions_summary),
+                    onClick = {
+                        val enabled = !inlineAutofillSuggestionsEnabled
+                        inlineAutofillSuggestionsEnabled = enabled
+                        SettingsPreferences.setInlineAutofillSuggestionsEnabled(context, enabled)
+                    },
+                    trailing = {
+                        SettingSwitch(
+                            checked = inlineAutofillSuggestionsEnabled,
+                            onCheckedChange = { enabled ->
+                                inlineAutofillSuggestionsEnabled = enabled
+                                SettingsPreferences.setInlineAutofillSuggestionsEnabled(context, enabled)
                             }
                         )
                     }

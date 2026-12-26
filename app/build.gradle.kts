@@ -51,8 +51,8 @@ android {
         applicationId = "com.kingzcheung.xime"
         minSdk = 28
         targetSdk = 35
-        versionCode = 20261208
-        versionName = "3.6.0"
+        versionCode = 20261222
+        versionName = "3.7.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -251,7 +251,7 @@ dependencies {
 
     // Ktor embedded server for wireless import
     implementation("io.ktor:ktor-server-core:3.6.2")
-    implementation("io.ktor:ktor-server-cio:3.6.2")
+    implementation("io.ktor:ktor-server-cio:3.6.3")
     implementation("io.ktor:ktor-io-jvm:3.6.2")
     implementation(libs.kotlinx.serialization.json)
 
@@ -273,7 +273,7 @@ dependencies {
     testImplementation("org.mockito:mockito-core:5.25.0")
     testImplementation("org.mockito.kotlin:mockito-kotlin:6.4.0")
     // JVM 单测使用真实 org.json 实现（android.jar 内为抛异常的 stub）
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20261213")
 
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
